@@ -81,7 +81,10 @@
       "postInstallExecutableName": "MaksIT.UScheduler.UI.exe",
       "postInstallArguments": "--prepare-data",
       "scriptsDirectory": "C:\\MaksIT\\Scripts",
-      "logsDirectory": "C:\\MaksIT\\Logs"
+      "logsDirectory": "C:\\MaksIT\\Logs",
+      "requiredPublishFiles": [
+        "MaksIT.UScheduler.Shared.dll"
+      ]
     },
     {
       "name": "MsixPack",
@@ -94,9 +97,12 @@
       "description": "Schedule PowerShell scripts and console processes.",
       "executableName": "MaksIT.UScheduler.UI.exe",
       "runtimeIdentifier": "win-x64",
-      "publishDir": "..\\..\\..\\releases\\installer-payload",
       "iconPath": "..\\..\\..\\src\\MaksIT.UScheduler.UI\\Assets\\icon.png",
-      "msixNamePattern": "maksit-uscheduler-{version}.msix"
+      "msixNamePattern": "maksit-uscheduler-{version}.msix",
+      "publishDir": "..\\..\\..\\releases\\installer-payload",
+      "requiredPublishFiles": [
+        "MaksIT.UScheduler.Shared.dll"
+      ]
     },
     {
       "name": "FlatpakPack",
@@ -173,3 +179,5 @@
   "repoUtilsSecrets": "RepoUtilsSecrets",
   "vaultRepoUtilsApplication": "Shared"
 }
+
+

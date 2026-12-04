@@ -11,6 +11,15 @@
     stay in a staging folder and are not added to the portable zip.
     `wix build -arch` follows `runtimeIdentifier` (default win-x64 → x64) so
     per-machine installs go to `C:\Program Files`, not Program Files (x86).
+    Optional `windowsService` adds ServiceInstall/ServiceControl; optional
+    `bundleVariables` + `themePath` + `configureInstallArguments` support BA
+    fields (e.g. MCP port) written via a deferred exe custom action.
+    `createShortcuts` defaults to false when `windowsService` is set.
+    Optional `includePublishProjects` merges those DotNetPublish outputs into one
+    harvest folder (service + tray). Optional `shortcutExecutableName` /
+    `startMenuShortcutName` retarget Start Menu / desktop shortcuts (folder is
+    still `ProgramMenuFolder\<manufacturer>`). Optional `registerLogonStartup`
+    writes HKCU Run for the shortcut target.
     Requires the WiX CLI (`dotnet tool install -g wix`). WiX v7: accept the
     OSMF EULA (`wix eula accept wix7` or `-acceptEula wix7`) and
     `wix extension add -g WixToolset.BootstrapperApplications.wixext` and
@@ -85,6 +94,8 @@ function Invoke-Plugin {
     Import-PluginDependency -ModuleName "EngineContext" -RequiredCommand "Add-ReleaseAssetPaths"
     Import-PluginDependency -ModuleName "ExternalCommandSupport" -RequiredCommand "Invoke-ExternalCommand"
     Import-PluginDependency -ModuleName "DesktopPackSupport" -RequiredCommand "New-WixPackageXml"
+    Import-PluginDependency -ModuleName "DesktopPackSupport" -RequiredCommand "Assert-DesktopPublishFiles"
+    Import-PluginDependency -ModuleName "DesktopPackSupport" -RequiredCommand "Merge-DesktopPublishDirectories"
 
     $pluginSettings = $Settings
     $sharedSettings = $Settings.context
@@ -124,11 +135,46 @@ function Invoke-Plugin {
         New-Item -ItemType Directory -Path $artifactsDirectory | Out-Null
     }
 
-    $publishDirectory = Resolve-DesktopPublishDirectory `
-        -Context $sharedSettings `
-        -RuntimeIdentifier $runtimeIdentifier `
-        -PublishDir $publishDirSetting `
-        -ScriptDir $scriptDir
+    $includePublishProjects = @(
+        @(Get-PluginPropertyValue -PluginSettings $pluginSettings -Name 'includePublishProjects' -Default @()) |
+            ForEach-Object { [string]$_ } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    )
+
+    $publishDirectory = if ($includePublishProjects.Count -gt 0) {
+        $mergeDir = Join-Path $artifactsDirectory '.wix-publish-merge'
+        Merge-DesktopPublishDirectories `
+            -Context $sharedSettings `
+            -RuntimeIdentifier $runtimeIdentifier `
+            -Destination $mergeDir `
+            -ProjectNames $includePublishProjects
+    }
+    else {
+        Resolve-DesktopPublishDirectory `
+            -Context $sharedSettings `
+            -RuntimeIdentifier $runtimeIdentifier `
+            -PublishDir $publishDirSetting `
+            -ScriptDir $scriptDir
+    }
+
+    $requiredPublishFiles = @(Get-PluginPropertyValue -PluginSettings $pluginSettings -Name 'requiredPublishFiles' -Default @())
+    $requiredPublishFiles = @(
+        $requiredPublishFiles |
+            ForEach-Object { [string]$_ } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    )
+    if (-not [string]::IsNullOrWhiteSpace($executableName) -and ($requiredPublishFiles -notcontains $executableName)) {
+        $requiredPublishFiles = @($executableName) + $requiredPublishFiles
+    }
+
+    $shortcutExecutableName = [string](Get-PluginPropertyValue -PluginSettings $pluginSettings -Name 'shortcutExecutableName' -Default '')
+    $startMenuShortcutName = [string](Get-PluginPropertyValue -PluginSettings $pluginSettings -Name 'startMenuShortcutName' -Default '')
+    $registerLogonStartup = [bool](Get-PluginPropertyValue -PluginSettings $pluginSettings -Name 'registerLogonStartup' -Default $false)
+    if (-not [string]::IsNullOrWhiteSpace($shortcutExecutableName) -and ($requiredPublishFiles -notcontains $shortcutExecutableName)) {
+        $requiredPublishFiles = $requiredPublishFiles + @($shortcutExecutableName)
+    }
+
+    Assert-DesktopPublishFiles -PublishDirectory $publishDirectory -RequiredFileNames $requiredPublishFiles
 
     $executablePath = Resolve-DesktopExecutablePath `
         -PublishDirectory $publishDirectory `
@@ -198,6 +244,24 @@ function Invoke-Plugin {
         }
     }
 
+    $windowsService = Get-PluginPropertyValue -PluginSettings $pluginSettings -Name 'windowsService' -Default $null
+    $bundleVariables = @(Get-PluginPropertyValue -PluginSettings $pluginSettings -Name 'bundleVariables' -Default @())
+    $createShortcutsSetting = Get-PluginPropertyValue -PluginSettings $pluginSettings -Name 'createShortcuts' -Default $null
+    $createShortcuts = if ($null -eq $createShortcutsSetting) {
+        $null -eq $windowsService
+    }
+    else {
+        [bool]$createShortcutsSetting
+    }
+
+    $configureArguments = [string](Get-PluginPropertyValue -PluginSettings $pluginSettings -Name 'configureInstallArguments' -Default '')
+    if ([string]::IsNullOrWhiteSpace($configureArguments) -and $null -ne $windowsService) {
+        $configureArguments = [string]$windowsService.configureArguments
+        if ([string]::IsNullOrWhiteSpace($configureArguments)) {
+            $configureArguments = [string]$windowsService.ConfigureArguments
+        }
+    }
+
     $productVersion = Get-MsiProductVersion -Version $version
     $safeName = ($appName -replace '[^A-Za-z0-9._-]', '-').Trim('-')
     $exeNamePattern = [string](Get-PluginPropertyValue -PluginSettings $pluginSettings -Name 'exeNamePattern' -Default '{name}-{version}.exe')
@@ -225,7 +289,14 @@ function Invoke-Plugin {
         -InstallScope $installScope `
         -InstallFolderName $installFolderName `
         -Architecture $wixArch `
-        -IconPath $iconPath
+        -IconPath $iconPath `
+        -CreateShortcuts:$createShortcuts `
+        -ShortcutExecutableName $shortcutExecutableName `
+        -StartMenuShortcutName $startMenuShortcutName `
+        -RegisterLogonStartup:$registerLogonStartup `
+        -WindowsService $windowsService `
+        -ConfigureInstallArguments $configureArguments `
+        -BundleVariables $bundleVariables
 
     $xml.Save($wxsPath)
     Write-Log -Level "OK" -Message "  WiX source: $wxsPath"
@@ -246,7 +317,7 @@ function Invoke-Plugin {
 
     Write-Log -Level "STEP" -Message "Building MSI with WiX ($wixArch)..."
     try {
-        Invoke-ExternalCommand -Name wix -ArgumentList (@('build') + $eulaArgs + $archArgs + @($wxsPath, '-o', $msiPath)) | Out-Null
+        Invoke-ExternalCommand -Name wix -ArgumentList (@('build') + $eulaArgs + $archArgs + @($wxsPath, '-ext', 'WixToolset.Util.wixext', '-o', $msiPath)) | Out-Null
     }
     catch {
         if (Test-WixMissingException -ErrorRecord $_) {
@@ -272,7 +343,9 @@ function Invoke-Plugin {
         -ThemePath $themePath `
         -InstallScope $installScope `
         -InstallFolderName $installFolderName `
-        -Architecture $wixArch
+        -Architecture $wixArch `
+        -CreateShortcuts:$createShortcuts `
+        -BundleVariables $bundleVariables
     [System.IO.File]::WriteAllText($bundleWxsPath, $bundleXml, [System.Text.UTF8Encoding]::new($false))
 
     if (Test-Path -LiteralPath $exePath -PathType Leaf) {
