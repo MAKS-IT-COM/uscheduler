@@ -147,6 +147,12 @@ function Invoke-Plugin {
         throw "MsixPack requires a release version in the shared context (DotNetReleaseVersion)."
     }
 
+    # MSIX Identity Version is X.Y.Z.W only; skip packing on prerelease channels (e.g. alpha).
+    if ($version -match '-') {
+        Write-Log -Level "WARN" -Message "MsixPack skipped: version '$version' is a prerelease (MSIX Identity Version cannot include a label)."
+        return
+    }
+
     if ([string]::IsNullOrWhiteSpace($artifactsDirectory)) {
         throw "MsixPack requires an artifacts directory in the shared context."
     }

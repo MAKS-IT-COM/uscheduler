@@ -4,7 +4,7 @@
 ![Branch Coverage](https://img.shields.io/badge/Branch%20Coverage-22.1%25-yellow)
 ![Method Coverage](https://img.shields.io/badge/Method%20Coverage-30.6%25-yellow)
 ![.NET](https://img.shields.io/badge/.NET-10-512BD4)
-![License](https://img.shields.io/badge/License-Apache%202.0-blue)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue)](LICENSE.md)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0078D6)
 
 **MaksIT UScheduler** schedules PowerShell scripts and keeps console programs running on Windows and Linux. The same program is the window and the service.
@@ -87,7 +87,7 @@ One folder per script.
 
 ### [Program log](docs/features.md#program-log)
 
-Help → Logs, including crash reports.
+Help -> Logs, including crash reports.
 
 <!-- microsoft-store 7 -->
 ![Program log](assets/screenshots/program-log.png)
@@ -169,7 +169,7 @@ Bundled examples, copied only when missing:
 
 - [Hyper-V Backup](src/Scripts/HyperV-Backup/README.md)
 - [Native-Sync](src/Scripts/Native-Sync/README.md)
-- [File-Sync](src/Scripts/File-Sync/README.md) — [FreeFileSync](https://freefilesync.org/) batch job
+- [File-Sync](src/Scripts/File-Sync/README.md) - [FreeFileSync](https://freefilesync.org/) batch job
 - [Windows-Update](src/Scripts/Windows-Update/README.md)
 - [Scheduler template module](src/Scripts/SchedulerTemplate.psm1)
 
@@ -296,7 +296,7 @@ Or `dotnet test src/MaksIT.UScheduler.Tests`. The test engine rewrites the shiel
 
 ## License
 
-Apache 2.0 — see [LICENSE.md](LICENSE.md).
+Apache 2.0 - see [LICENSE.md](LICENSE.md).
 
 © Maksym Sadovnychyy (MAKS-IT)
 

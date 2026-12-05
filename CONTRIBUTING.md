@@ -90,9 +90,9 @@ Version format: `X.Y.Z` (e.g., `1.0.2`) or SemVer prerelease (`0.1.0-alpha.1`, `
 
 Before a release, keep versions aligned across:
 
-1. **`src/MaksIT.UScheduler.UI/MaksIT.UScheduler.UI.csproj`** — canonical `<Version>`
-2. **`CHANGELOG.md`** — matching version header
-3. **`WHATSNEW.md`** — short notes for that version, shown in the app
+1. **`src/MaksIT.UScheduler.UI/MaksIT.UScheduler.UI.csproj`** - canonical `<Version>`
+2. **`CHANGELOG.md`** - matching version header
+3. **`WHATSNEW.md`** - short notes for that version, shown in the app
 
 ---
 
@@ -119,7 +119,7 @@ Local-copy from [maksit-repoutils](https://git.maks-it.com/MAKS-IT/maksit-repout
 - .NET SDK
 - PowerShell 7+
 - Git CLI
-- GitHub CLI (`gh`) — required for production releases on `main`
+- GitHub CLI (`gh`) - required for production releases on `main`
 - `GitHub` environment variable (see `utils/engines/release/scriptSettings.json`)
 
 ### Development build (`dev` branch)
@@ -189,7 +189,7 @@ Store listing copy:
 
 ### System requirements (Properties)
 
-Partner Center → **Properties** → **System requirements**. A blank cell stays unset. Minimum is what the Store may warn on; Recommended does not warn.
+Partner Center -> **Properties** -> **System requirements**. A blank cell stays unset. Minimum is what the Store may warn on; Recommended does not warn.
 
 The app is a win-x64 desktop scheduler. It does not use a camera, microphone, radio, gamepad, or a specific GPU.
 

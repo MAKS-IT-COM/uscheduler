@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-05
+
+### Changed
+
+- Bump shared desktop deps; patch release.
+
+
 ## [1.6.0] - 2026-10-24
 
 ### Added
@@ -49,7 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - After an upgrade, What's New lists additions since the version you last opened.
-- Help → Logs shows the program log and crash reports. Help → About shows the product, license, and contact.
+- Help -> Logs shows the program log and crash reports. Help -> About shows the product, license, and contact.
 - A Microsoft Store MSIX is packed for Partner Center (`MAKS-IT.UScheduler`). It stays in `releases/` and is not a GitHub release asset.
 
 ### Changed
@@ -128,7 +135,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`.editorconfig`**: repo-wide C# formatting (2-space indent, MaksIT brace style)
 
 ### Changed
-- **PSScriptGateway**: MaksIT.Core logging/middleware, layered config, camelCase JSON, and `Result<T>` → `ToActionResult()` flow
+- **PSScriptGateway**: MaksIT.Core logging/middleware, layered config, camelCase JSON, and `Result<T>` -> `ToActionResult()` flow
 - **README** and **CONTRIBUTING**: RepoUtils test/release entry points, commit format, and coverage badge workflow
 
 ### Fixed
@@ -165,14 +172,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Default value for `IsSigned` in PowerShell script configuration changed from `false` to `true` for improved security
 - PSScriptService now implements `IDisposable` for proper RunspacePool cleanup
-- Method signatures updated: `RunScript` → `RunScriptAsync`, `RunProcess` → `RunProcessAsync`
+- Method signatures updated: `RunScript` -> `RunScriptAsync`, `RunProcess` -> `RunProcessAsync`
 - Service is now installed with `start=auto` for automatic startup on boot
 - Updated package dependencies:
-  - MaksIT.Core: 1.6.0 → 1.6.3
-  - Microsoft.Extensions.Hosting: 10.0.0 → 10.0.3
-  - Microsoft.Extensions.Hosting.WindowsServices: 10.0.0 → 10.0.3
-  - System.Diagnostics.PerformanceCounter: 10.0.0 → 10.0.3
-  - Microsoft.Extensions.Logging.Abstractions: 10.0.2 → 10.0.3
+  - MaksIT.Core: 1.6.0 -> 1.6.3
+  - Microsoft.Extensions.Hosting: 10.0.0 -> 10.0.3
+  - Microsoft.Extensions.Hosting.WindowsServices: 10.0.0 -> 10.0.3
+  - System.Diagnostics.PerformanceCounter: 10.0.0 -> 10.0.3
+  - Microsoft.Extensions.Logging.Abstractions: 10.0.2 -> 10.0.3
 
 ### Removed
 - `Install.cmd` and `Uninstall.cmd` files (replaced by CLI arguments)
@@ -228,4 +235,5 @@ Template for new releases:
 ### Security
 - Security improvements
 -->
+
 

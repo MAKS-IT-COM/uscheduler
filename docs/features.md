@@ -56,14 +56,14 @@ Script logs are one folder per script. Select a file to read that run. **Open Fo
 
 ## Program log
 
-Help → Logs shows the program log and crash reports. An unhandled error opens a window you can copy. The same text is saved under the UScheduler logs folder.
+Help -> Logs shows the program log and crash reports. An unhandled error opens a window you can copy. The same text is saved under the UScheduler logs folder.
 
 <!-- microsoft-store 7 -->
 ![Program log](../assets/screenshots/program-log.png)
 
 ## About
 
-Help → About shows the product, license, and contact. After an upgrade, What's New lists additions since the version you last opened.
+Help -> About shows the product, license, and contact. After an upgrade, What's New lists additions since the version you last opened.
 
 <!-- microsoft-store 8 -->
 ![About](../assets/screenshots/about.png)
