@@ -112,6 +112,7 @@ function Invoke-Plugin {
 
     $dryRun = Test-PluginSkipsRemoteMutation -Plugin $pluginSettings -SharedSettings $sharedSettings
     $githubSecret = Resolve-PluginSecretName -PluginSettings $pluginSettings -PropertyName 'githubSecret' -PluginDisplayName 'GitHub' -Required
+    [void](Resolve-PluginSecretProvider -PluginSettings $pluginSettings -SharedSettings $sharedSettings -PluginDisplayName 'GitHub' -Required)
 
     if ([string]::IsNullOrWhiteSpace($releaseNotesFileSetting)) {
         throw "GitHub plugin requires 'releaseNotesFile' in scriptSettings.json."

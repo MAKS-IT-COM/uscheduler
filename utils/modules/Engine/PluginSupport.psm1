@@ -337,32 +337,150 @@ function Get-RepoUtilsEnvironmentVariable {
     return $null
 }
 
-function Get-RepoUtilsSecretsEnvNames {
+function Get-SettingsMemberValue {
     <#
     .SYNOPSIS
-        Reads declared pack environment variable names from scriptSettings / engine context.
+        Reads a named member from a pscustomobject or dictionary; $null when absent.
+    #>
+    param(
+        $Object,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Name
+    )
+
+    if ($null -eq $Object) {
+        return $null
+    }
+
+    if ($Object -is [System.Collections.IDictionary]) {
+        if ($Object.Contains($Name)) {
+            return $Object[$Name]
+        }
+
+        return $null
+    }
+
+    $property = $Object.PSObject.Properties[$Name]
+    if ($null -eq $property) {
+        return $null
+    }
+
+    return $property.Value
+}
+
+function Get-SettingsMemberNames {
+    param($Object)
+
+    if ($null -eq $Object) {
+        return @()
+    }
+
+    if ($Object -is [System.Collections.IDictionary]) {
+        return @($Object.Keys | ForEach-Object { [string]$_ })
+    }
+
+    return @(
+        $Object.PSObject.Properties |
+            Where-Object { $_.MemberType -in @('NoteProperty', 'Property') } |
+            ForEach-Object { [string]$_.Name }
+    )
+}
+
+function Test-SettingsObjectValue {
+    param($Value)
+
+    return ($null -ne $Value) -and
+        -not ($Value -is [string]) -and
+        -not ($Value -is [ValueType]) -and
+        -not ($Value -is [System.Collections.IEnumerable])
+}
+
+function Get-RepoUtilsSecretProvidersConfig {
+    <#
+    .SYNOPSIS
+        Returns the secretProviders root from scriptSettings / engine context (throws when missing).
     #>
     param(
         [Parameter(Mandatory = $false)]
         $Settings
     )
 
-    $sharedName = $null
-    $packName = $null
-    if ($null -ne $Settings) {
-        if ($Settings.PSObject.Properties.Name -contains 'repoUtilsSecretsShared') {
-            $sharedName = [string]$Settings.repoUtilsSecretsShared
-        }
+    $config = Get-SettingsMemberValue -Object $Settings -Name 'secretProviders'
+    if (-not (Test-SettingsObjectValue -Value $config)) {
+        throw "scriptSettings.json must declare 'secretProviders' ({ secretScope, providers: { Vault, EnvVars } })."
+    }
 
-        if ($Settings.PSObject.Properties.Name -contains 'repoUtilsSecrets') {
-            $packName = [string]$Settings.repoUtilsSecrets
+    return $config
+}
+
+function Get-RepoUtilsSecretProviderEntry {
+    <#
+    .SYNOPSIS
+        Returns secretProviders.providers.<Key> (Vault or EnvVars).
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Key,
+
+        [Parameter(Mandatory = $false)]
+        $Settings
+    )
+
+    if ($Key -cnotin @('Vault', 'EnvVars')) {
+        throw "secretProvider '$Key' is not supported (use Vault or EnvVars)."
+    }
+
+    $config = Get-RepoUtilsSecretProvidersConfig -Settings $Settings
+    $providers = Get-SettingsMemberValue -Object $config -Name 'providers'
+    if (-not (Test-SettingsObjectValue -Value $providers)) {
+        throw "secretProviders.providers is required (declare Vault and/or EnvVars)."
+    }
+
+    $entry = $null
+    foreach ($name in (Get-SettingsMemberNames -Object $providers)) {
+        if ([string]::Equals($name, $Key, [System.StringComparison]::Ordinal)) {
+            $entry = Get-SettingsMemberValue -Object $providers -Name $name
+            break
         }
     }
 
-    $sharedName = if ($null -eq $sharedName) { '' } else { $sharedName.Trim() }
-    $packName = if ($null -eq $packName) { '' } else { $packName.Trim() }
+    if (-not (Test-SettingsObjectValue -Value $entry)) {
+        throw "secretProviders.providers.$Key is not declared in scriptSettings.json."
+    }
+
+    return $entry
+}
+
+function Get-RepoUtilsSecretsEnvNames {
+    <#
+    .SYNOPSIS
+        Reads declared pack environment variable names from secretProviders.providers.EnvVars.
+
+    .DESCRIPTION
+        EnvVars.sharedEnv is the org/shared pack variable (merged first); EnvVars.overlayEnv is
+        the per-repo overlay (merged second). The same names are the Vault secret names when the
+        Vault provider loads the packs.
+    #>
+    param(
+        [Parameter(Mandatory = $false)]
+        $Settings
+    )
+
+    $sharedName = ''
+    $packName = ''
+    $config = Get-SettingsMemberValue -Object $Settings -Name 'secretProviders'
+    $providers = Get-SettingsMemberValue -Object $config -Name 'providers'
+    $envVars = Get-SettingsMemberValue -Object $providers -Name 'EnvVars'
+    if (Test-SettingsObjectValue -Value $envVars) {
+        $sharedRaw = Get-SettingsMemberValue -Object $envVars -Name 'sharedEnv'
+        $packRaw = Get-SettingsMemberValue -Object $envVars -Name 'overlayEnv'
+        $sharedName = if ($null -eq $sharedRaw) { '' } else { ([string]$sharedRaw).Trim() }
+        $packName = if ($null -eq $packRaw) { '' } else { ([string]$packRaw).Trim() }
+    }
+
     if ([string]::IsNullOrWhiteSpace($sharedName) -or [string]::IsNullOrWhiteSpace($packName)) {
-        throw "scriptSettings.json must declare repoUtilsSecretsShared and repoUtilsSecrets (environment variable names, e.g. RepoUtilsSecretsShared / RepoUtilsSecrets)."
+        throw "scriptSettings.json must declare secretProviders.providers.EnvVars.sharedEnv and overlayEnv (environment variable names, e.g. RepoUtilsSecretsShared / RepoUtilsSecrets)."
     }
 
     return [pscustomobject]@{
@@ -454,10 +572,43 @@ function ConvertFrom-OrdinalPropertyMap {
     return [pscustomobject]$properties
 }
 
+function Assert-RepoUtilsSecretsPackScalarMap {
+    <#
+    .SYNOPSIS
+        Pack slots are top-level scalars (token, Base64 credentials). Nested objects are rejected.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.Generic.Dictionary[string, object]]$Map,
+
+        [Parameter(Mandatory = $true)]
+        [string]$SourceName
+    )
+
+    foreach ($key in @($Map.Keys)) {
+        if (-not (Test-ContainerRegistryCatalogKey -Key $key)) {
+            throw "RepoUtilsSecrets pack key '$key' in $SourceName must be PascalCase (e.g. GitClone, Harbor, NuGet)."
+        }
+
+        $value = $Map[$key]
+        $isScalar = ($null -eq $value) -or ($value -is [string]) -or ($value -is [ValueType])
+        if ($isScalar) {
+            continue
+        }
+
+        if ([string]::Equals($key, 'ContainerRegistry', [System.StringComparison]::Ordinal)) {
+            throw "RepoUtilsSecrets pack key 'ContainerRegistry' in $SourceName must not be a nested object. Registry credentials are top-level pack slots named after the catalog key (Harbor, InCluster), each Base64(username:password)."
+        }
+
+        throw "RepoUtilsSecrets pack key '$key' in $SourceName must be a scalar string (nested objects are not supported; use top-level slots)."
+    }
+}
+
 function Merge-RepoUtilsSecretsPackObjects {
     <#
     .SYNOPSIS
-        Appsettings-style merge: org-pack first, slug overlay. Nested merge for any object-valued slot (typically ContainerRegistry).
+        Appsettings-style merge: org-pack first, slug overlay replaces by top-level slot name.
+        Nested objects are rejected (catalog keys Harbor, InCluster, NuGet, Npm are top-level slots).
     #>
     param(
         $Base,
@@ -466,40 +617,11 @@ function Merge-RepoUtilsSecretsPackObjects {
 
     $result = ConvertTo-OrdinalPropertyMap -Object $Base
     $overlayMap = ConvertTo-OrdinalPropertyMap -Object $Overlay
+    Assert-RepoUtilsSecretsPackScalarMap -Map $result -SourceName 'shared pack'
+    Assert-RepoUtilsSecretsPackScalarMap -Map $overlayMap -SourceName 'overlay pack'
+
     foreach ($key in @($overlayMap.Keys)) {
-        if (-not (Test-ContainerRegistryCatalogKey -Key $key)) {
-            throw "RepoUtilsSecrets pack key '$key' must be PascalCase (e.g. GitClone, ContainerRegistry)."
-        }
-
-        $overlayValue = $overlayMap[$key]
-        $overlayIsObject = ($null -ne $overlayValue) -and -not ($overlayValue -is [string]) -and -not ($overlayValue -is [ValueType]) -and -not ($overlayValue -is [System.Collections.IEnumerable])
-        if ($overlayIsObject) {
-            $baseCatalog = $null
-            if ($result.ContainsKey($key)) {
-                $baseCatalog = $result[$key]
-            }
-
-            $mergedCatalog = ConvertTo-OrdinalPropertyMap -Object $baseCatalog
-            $overlayCatalogMap = ConvertTo-OrdinalPropertyMap -Object $overlayValue
-            foreach ($catalogKey in @($overlayCatalogMap.Keys)) {
-                if (-not (Test-ContainerRegistryCatalogKey -Key $catalogKey)) {
-                    throw "Catalog key '$catalogKey' in pack slot '$key' must be PascalCase (e.g. Harbor, InCluster)."
-                }
-
-                $mergedCatalog[$catalogKey] = $overlayCatalogMap[$catalogKey]
-            }
-
-            $result[$key] = ConvertFrom-OrdinalPropertyMap -Map $mergedCatalog
-            continue
-        }
-
-        $result[$key] = $overlayValue
-    }
-
-    foreach ($key in @($result.Keys)) {
-        if (-not (Test-ContainerRegistryCatalogKey -Key $key)) {
-            throw "RepoUtilsSecrets pack key '$key' must be PascalCase (e.g. GitClone, ContainerRegistry)."
-        }
+        $result[$key] = $overlayMap[$key]
     }
 
     return ConvertFrom-OrdinalPropertyMap -Map $result
@@ -508,7 +630,7 @@ function Merge-RepoUtilsSecretsPackObjects {
 function Get-MergedRepoUtilsSecretsPack {
     <#
     .SYNOPSIS
-        Merges $env:RepoUtilsSecretsShared then $env:RepoUtilsSecrets (names from settings).
+        Merges the EnvVars shared pack then overlay pack (names from secretProviders.providers.EnvVars).
     #>
     param(
         [Parameter(Mandatory = $false)]
@@ -526,7 +648,7 @@ function Get-MergedRepoUtilsSecretsPack {
 function Get-RepoUtilsSecretSlot {
     <#
     .SYNOPSIS
-        Reads a scalar pack slot (GitClone, NuGet, Npm, CosignKey, …) after merge.
+        Reads a scalar pack slot (GitClone, Harbor, InCluster, NuGet, Npm, CosignKey, ...) after merge.
     #>
     param(
         [Parameter(Mandatory = $true)]
@@ -539,7 +661,7 @@ function Get-RepoUtilsSecretSlot {
     )
 
     if ([string]::IsNullOrWhiteSpace($Name) -or -not (Test-ContainerRegistryCatalogKey -Key $Name)) {
-        throw "RepoUtilsSecrets slot '$Name' must be PascalCase (e.g. GitClone, NuGet)."
+        throw "RepoUtilsSecrets slot '$Name' must be PascalCase (e.g. GitClone, NuGet, Harbor)."
     }
 
     $merged = Get-MergedRepoUtilsSecretsPack -Settings $Settings
@@ -577,10 +699,15 @@ function Get-RepoUtilsSecretSlot {
         return $text
     }
 
-    throw "RepoUtilsSecrets slot '$Name' must be a string (nested maps are only allowed for ContainerRegistry)."
+    throw "RepoUtilsSecrets slot '$Name' must be a scalar string (nested objects are not supported)."
 }
 
 function Copy-RepoUtilsSecretsEnvNamesToContext {
+    <#
+    .SYNOPSIS
+        Copies catalog roots (secretProviders, containerRegistries, nugetRegistries, npmRegistries)
+        from scriptSettings onto the engine context so plugins can resolve secrets and registries.
+    #>
     param(
         [Parameter(Mandatory = $true)]
         $Context,
@@ -593,9 +720,10 @@ function Copy-RepoUtilsSecretsEnvNamesToContext {
         return $Context
     }
 
-    foreach ($name in @('repoUtilsSecretsShared', 'repoUtilsSecrets', 'vaultRepoUtilsApplication')) {
-        if ($Settings.PSObject.Properties.Name -contains $name -and -not [string]::IsNullOrWhiteSpace([string]$Settings.$name)) {
-            $Context | Add-Member -NotePropertyName $name -NotePropertyValue ([string]$Settings.$name).Trim() -Force
+    foreach ($name in @('secretProviders', 'containerRegistries', 'nugetRegistries', 'npmRegistries')) {
+        $value = Get-SettingsMemberValue -Object $Settings -Name $name
+        if ($null -ne $value) {
+            $Context | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force
         }
     }
 
@@ -605,7 +733,7 @@ function Copy-RepoUtilsSecretsEnvNamesToContext {
 function Test-ContainerRegistryCatalogKey {
     <#
     .SYNOPSIS
-        True when Key is PascalCase (Harbor, InCluster), matching env-slot names.
+        True when Key is PascalCase (Harbor, InCluster), matching env-slot / pack-slot names.
     #>
     param(
         [Parameter(Mandatory = $true)]
@@ -619,18 +747,18 @@ function Test-ContainerRegistryCatalogKey {
 function Resolve-PluginSecretName {
     <#
     .SYNOPSIS
-        Reads a plugin setting that names a RepoUtilsSecrets pack subkey.
+        Reads a plugin setting that names a RepoUtilsSecrets pack slot.
 
     .DESCRIPTION
-        Settings such as githubSecret / nugetSecret / npmSecret / containerRegistrySecret /
-        cosignKeySecret hold the PascalCase pack slot to read (e.g. GitClone, NuGet).
-        They are not environment variable names.
+        Settings such as githubSecret / cosignKeySecret / cosignKeyPasswordSecret hold the PascalCase
+        pack slot to read (e.g. GitClone, CosignKey). They are not environment variable names and
+        not registry catalog keys.
 
     .PARAMETER PluginSettings
         Plugin settings object from scriptSettings.json.
 
     .PARAMETER PropertyName
-        Settings property that holds the pack subkey name (e.g. 'githubSecret').
+        Settings property that holds the pack slot name (e.g. 'githubSecret').
 
     .PARAMETER PluginDisplayName
         Plugin name used in required/validation errors.
@@ -662,23 +790,199 @@ function Resolve-PluginSecretName {
 
     if ([string]::IsNullOrWhiteSpace($value)) {
         if ($Required) {
-            throw "$display requires '$PropertyName' (PascalCase pack subkey, e.g. GitClone, NuGet, ContainerRegistry)."
+            throw "$display requires '$PropertyName' (PascalCase pack slot, e.g. GitClone, CosignKey)."
         }
 
         return $null
     }
 
     if (-not (Test-ContainerRegistryCatalogKey -Key $value)) {
-        throw "$display '$PropertyName' '$value' must be PascalCase (e.g. GitClone, NuGet, ContainerRegistry)."
+        throw "$display '$PropertyName' '$value' must be PascalCase (e.g. GitClone, CosignKey)."
     }
 
     return $value
 }
 
+function Resolve-PluginCatalogKey {
+    <#
+    .SYNOPSIS
+        Reads a plugin setting that holds a PascalCase catalog key string (containerRegistry,
+        nugetRegistry, npmRegistry, secretProvider).
+
+    .DESCRIPTION
+        The value must be a JSON string. Legacy nested objects (for example the old
+        charts[].containerRegistry { registryUrl, ... } shape) are rejected with a clear error.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        $PluginSettings,
+
+        [Parameter(Mandatory = $true)]
+        [string]$PropertyName,
+
+        [Parameter(Mandatory = $false)]
+        [string]$PluginDisplayName,
+
+        [switch]$Required
+    )
+
+    $display = if ([string]::IsNullOrWhiteSpace($PluginDisplayName)) { 'Plugin' } else { $PluginDisplayName }
+    $raw = Get-SettingsMemberValue -Object $PluginSettings -Name $PropertyName
+    if ($null -ne $raw -and -not ($raw -is [string])) {
+        throw "$display '$PropertyName' must be a PascalCase key string (e.g. Harbor), not an object or array. Declare url and options under the matching root catalog (containerRegistries / nugetRegistries / npmRegistries / secretProviders)."
+    }
+
+    $value = if ($null -eq $raw) { '' } else { ([string]$raw).Trim() }
+    if ([string]::IsNullOrWhiteSpace($value)) {
+        if ($Required) {
+            throw "$display requires '$PropertyName' (PascalCase catalog key, e.g. Harbor)."
+        }
+
+        return $null
+    }
+
+    if (-not (Test-ContainerRegistryCatalogKey -Key $value)) {
+        throw "$display '$PropertyName' '$value' must be PascalCase (e.g. Harbor, InCluster, NuGet, Npm, Vault, EnvVars)."
+    }
+
+    return $value
+}
+
+function Resolve-PluginSecretProvider {
+    <#
+    .SYNOPSIS
+        Reads plugin.secretProvider (Vault or EnvVars) and verifies it is declared under secretProviders.providers.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        $PluginSettings,
+
+        [Parameter(Mandatory = $false)]
+        $SharedSettings,
+
+        [Parameter(Mandatory = $false)]
+        [string]$PluginDisplayName,
+
+        [switch]$Required
+    )
+
+    $key = Resolve-PluginCatalogKey -PluginSettings $PluginSettings -PropertyName 'secretProvider' -PluginDisplayName $PluginDisplayName -Required:$Required
+    if ([string]::IsNullOrWhiteSpace($key)) {
+        return $null
+    }
+
+    $display = if ([string]::IsNullOrWhiteSpace($PluginDisplayName)) { 'Plugin' } else { $PluginDisplayName }
+    try {
+        [void](Get-RepoUtilsSecretProviderEntry -Key $key -Settings $SharedSettings)
+    }
+    catch {
+        throw "${display}: $($_.Exception.Message)"
+    }
+
+    return $key
+}
+
+function Resolve-SettingsCatalogEntry {
+    <#
+    .SYNOPSIS
+        Resolves one registry entry from a root catalog in scriptSettings / engine context.
+
+    .DESCRIPTION
+        containerRegistries.registries.<Key> -> { url, chartsProject?, insecure? }
+        nugetRegistries.registries.<Key>     -> { url }
+        npmRegistries.registries.<Key>       -> { url }
+
+        Key is the PascalCase catalog key and also the RepoUtilsSecrets pack slot name
+        (Harbor, InCluster, NuGet, Npm). Matching is ordinal. Catalog entries never carry secrets.
+
+    .OUTPUTS
+        pscustomobject with CatalogName, Key, Url, ChartsProject, Insecure.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidateSet('containerRegistries', 'nugetRegistries', 'npmRegistries')]
+        [string]$CatalogName,
+
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$Key,
+
+        [Parameter(Mandatory = $true)]
+        $Settings
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Key) -or -not (Test-ContainerRegistryCatalogKey -Key $Key)) {
+        throw "$CatalogName key '$Key' must be PascalCase (e.g. Harbor, InCluster, NuGet, Npm)."
+    }
+
+    $catalog = Get-SettingsMemberValue -Object $Settings -Name $CatalogName
+    if (-not (Test-SettingsObjectValue -Value $catalog)) {
+        throw "scriptSettings.json must declare '$CatalogName' ({ registries: { ${Key}: { url } } })."
+    }
+
+    foreach ($rootName in (Get-SettingsMemberNames -Object $catalog)) {
+        if ($rootName -cne 'registries') {
+            throw "$CatalogName.$rootName is not supported (only 'registries'). Catalog entries do not carry secrets; credentials are RepoUtilsSecrets pack slots named after the key."
+        }
+    }
+
+    $registries = Get-SettingsMemberValue -Object $catalog -Name 'registries'
+    if (-not (Test-SettingsObjectValue -Value $registries)) {
+        throw "$CatalogName.registries is required."
+    }
+
+    $entry = $null
+    foreach ($name in (Get-SettingsMemberNames -Object $registries)) {
+        if ([string]::Equals($name, $Key, [System.StringComparison]::Ordinal)) {
+            $entry = Get-SettingsMemberValue -Object $registries -Name $name
+            break
+        }
+    }
+
+    if (-not (Test-SettingsObjectValue -Value $entry)) {
+        throw "$CatalogName.registries.$Key was not found (ordinal PascalCase match)."
+    }
+
+    $allowed = if ($CatalogName -eq 'containerRegistries') { @('url', 'chartsProject', 'insecure') } else { @('url') }
+    foreach ($propertyName in (Get-SettingsMemberNames -Object $entry)) {
+        if ($allowed -cnotcontains $propertyName) {
+            throw "$CatalogName.registries.$Key.$propertyName is not supported (allowed: $($allowed -join ', '))."
+        }
+    }
+
+    $url = [string](Get-SettingsMemberValue -Object $entry -Name 'url')
+    $url = if ($null -eq $url) { '' } else { $url.Trim().TrimEnd('/') }
+    if ([string]::IsNullOrWhiteSpace($url)) {
+        throw "$CatalogName.registries.$Key.url is required."
+    }
+
+    $chartsProject = ''
+    $insecure = $false
+    if ($CatalogName -eq 'containerRegistries') {
+        $chartsRaw = Get-SettingsMemberValue -Object $entry -Name 'chartsProject'
+        if ($null -ne $chartsRaw -and -not [string]::IsNullOrWhiteSpace([string]$chartsRaw)) {
+            $chartsProject = ([string]$chartsRaw).Trim().Trim('/').Replace('\', '/')
+        }
+
+        $insecureRaw = Get-SettingsMemberValue -Object $entry -Name 'insecure'
+        if ($null -ne $insecureRaw -and "$insecureRaw" -ne '') {
+            $insecure = [bool]$insecureRaw
+        }
+    }
+
+    return [pscustomobject]@{
+        CatalogName   = $CatalogName
+        Key           = $Key
+        Url           = $url
+        ChartsProject = $chartsProject
+        Insecure      = $insecure
+    }
+}
+
 function Assert-RetiredContainerRegistrySettingsAbsent {
     <#
     .SYNOPSIS
-        Throws when obsolete per-registry secret settings are present.
+        Throws when obsolete registry/secret/vault settings are present on a plugin or chart object.
     #>
     param(
         $Object,
@@ -690,25 +994,39 @@ function Assert-RetiredContainerRegistrySettingsAbsent {
         return
     }
 
-    $retired = @(
-        'imagesCredentialsSecret',
-        'additionalImageRegistries',
-        'additionalImageRegistryUrls',
-        'additionalImagesCredentialsSecret',
-        'helmOciCredentialsSecret'
-    )
+    $retired = [ordered]@{
+        imagesCredentialsSecret           = 'declare containerRegistry (PascalCase key) and a root containerRegistries catalog'
+        additionalImageRegistries         = 'declare containerRegistry per image / chart'
+        additionalImageRegistryUrls       = 'declare containerRegistry per image / chart'
+        additionalImagesCredentialsSecret = 'declare containerRegistry per image / chart'
+        helmOciCredentialsSecret          = 'declare containerRegistry on the chart'
+        useVault                          = 'set plugin secretProvider: "Vault" and declare secretProviders.providers.Vault'
+        vaultOrganization                 = 'secretProviders.secretScope.organization'
+        vaultApplication                  = 'secretProviders.secretScope.application'
+        vaultConnectionSecret             = 'secretProviders.providers.Vault.apiKeyEnv'
+        vaultRepoUtilsApplication         = 'secretProviders.secretScope.sharedApplication'
+        repoUtilsSecretsShared            = 'secretProviders.providers.EnvVars.sharedEnv'
+        repoUtilsSecrets                  = 'secretProviders.providers.EnvVars.overlayEnv'
+        registryUrl                       = 'containerRegistries.registries.<Key>.url (select with containerRegistry)'
+        helmRegistryUrl                   = 'containerRegistries.registries.<Key>.url (select with containerRegistry)'
+        imagesRegistryUrl                 = 'containerRegistries.registries.<Key>.url (select per image with containerRegistry)'
+        containerRegistryKey              = 'containerRegistry (PascalCase catalog key)'
+        helmRegistryKey                   = 'containerRegistry (PascalCase catalog key)'
+        containerRegistrySecret           = 'containerRegistry (the catalog key is also the pack slot, e.g. Harbor)'
+        imagePullSecretName               = 'removed; pull secrets are named pull-{key} automatically (none for InCluster)'
+        imageRegistries                   = 'images[] with containerRegistry per service'
+        ociChartsProject                  = 'containerRegistries.registries.<Key>.chartsProject'
+        ociRepository                     = 'containerRegistry + containerRegistries.registries.<Key>.chartsProject'
+        npmSecret                         = 'npmRegistry (PascalCase key; the key is also the pack slot, e.g. Npm)'
+        nugetSecret                       = 'nugetRegistry (PascalCase key; the key is also the pack slot, e.g. NuGet)'
+        secret                            = 'catalog entries carry no secrets; credentials are top-level RepoUtilsSecrets slots'
+        secrets                           = 'catalog entries carry no secrets; credentials are top-level RepoUtilsSecrets slots'
+    }
 
-    foreach ($name in $retired) {
-        $present = $false
-        if ($Object -is [System.Collections.IDictionary]) {
-            $present = $Object.Contains($name)
-        }
-        elseif ($Object.PSObject.Properties.Name -contains $name) {
-            $present = $true
-        }
-
-        if ($present) {
-            throw "${Context}: '$name' is not supported. Use the ContainerRegistry JSON catalog with PascalCase containerRegistryKey / helmRegistryKey."
+    $present = Get-SettingsMemberNames -Object $Object
+    foreach ($name in $retired.Keys) {
+        if ($present -contains $name) {
+            throw "${Context}: '$name' is not supported. Use $($retired[$name]). See README (Credentials) and CHANGELOG 2.0.0."
         }
     }
 }
@@ -737,75 +1055,20 @@ function ConvertFrom-RegistryCredentialPayload {
     return @{ User = $parts[0]; Password = $parts[1] }
 }
 
-function Get-ContainerRegistryCatalogObject {
-    <#
-    .SYNOPSIS
-        Validates a PascalCase JSON map of Base64(username:password) values.
-    #>
-    param(
-        [Parameter(Mandatory = $true)]
-        $Catalog,
-
-        [Parameter(Mandatory = $false)]
-        [string]$SourceName = 'ContainerRegistry'
-    )
-
-    if ($Catalog -is [string]) {
-        $raw = [string]$Catalog
-        $trimmed = $raw.Trim()
-        if (-not $trimmed.StartsWith('{')) {
-            throw "$SourceName must be a JSON catalog object { `"Harbor`": `"<Base64>`", `"InCluster`": `"<Base64>`" }."
-        }
-
-        try {
-            $Catalog = $trimmed | ConvertFrom-Json -ErrorAction Stop
-        }
-        catch {
-            throw "$SourceName is not valid JSON: $($_.Exception.Message)"
-        }
-    }
-
-    if ($null -eq $Catalog -or $Catalog -is [string] -or $Catalog -is [ValueType] -or $Catalog -is [System.Collections.IEnumerable]) {
-        throw "$SourceName JSON catalog must be an object of PascalCase keys to Base64(username:password)."
-    }
-
-    $keyCount = 0
-    foreach ($property in $Catalog.PSObject.Properties) {
-        if ($property.MemberType -notin @('NoteProperty', 'Property')) {
-            continue
-        }
-
-        $keyCount++
-        $keyName = [string]$property.Name
-        if (-not (Test-ContainerRegistryCatalogKey -Key $keyName)) {
-            throw "Catalog key '$keyName' in '$SourceName' must be PascalCase (e.g. Harbor, InCluster)."
-        }
-    }
-
-    if ($keyCount -eq 0) {
-        throw "$SourceName JSON catalog has no PascalCase keys."
-    }
-
-    return $Catalog
-}
-
 function Get-RegistryCredentialsFromRuntime {
     <#
     .SYNOPSIS
-        Loads container-registry username/password from the merged RepoUtilsSecrets pack.
+        Loads container-registry username/password from a top-level RepoUtilsSecrets pack slot.
 
     .DESCRIPTION
-        Reads a nested catalog slot (named by -Slot, typically ContainerRegistry) after
-        org-pack + slug-pack merge. -Key (PascalCase, ordinal match) selects an entry.
+        The catalog key (Harbor, InCluster, ...) is the pack slot name. The slot value is
+        Base64(username:password) after org-pack + slug-pack merge (ordinal PascalCase match).
 
     .PARAMETER Key
-        PascalCase catalog key (e.g. Harbor). Required.
-
-    .PARAMETER Slot
-        PascalCase pack subkey that holds the catalog object (from containerRegistrySecret).
+        PascalCase catalog key / pack slot (e.g. Harbor). Required.
 
     .PARAMETER SharedSettings
-        Engine shared context (must declare repoUtilsSecretsShared / repoUtilsSecrets).
+        Engine shared context (must declare secretProviders.providers.EnvVars).
 
     .OUTPUTS
         Hashtable with User and Password keys (decoded credential material).
@@ -815,65 +1078,19 @@ function Get-RegistryCredentialsFromRuntime {
         [AllowEmptyString()]
         [string]$Key,
 
-        [AllowEmptyString()]
-        [string]$Slot,
-
         [psobject]$SharedSettings
     )
 
-    if ([string]::IsNullOrWhiteSpace($Slot) -or -not (Test-ContainerRegistryCatalogKey -Key $Slot)) {
-        throw "containerRegistrySecret '$Slot' must be PascalCase (e.g. ContainerRegistry)."
-    }
-
     if ([string]::IsNullOrWhiteSpace($Key)) {
-        throw "Pass -Key (PascalCase, e.g. Harbor) to select an entry in pack slot '$Slot'."
+        throw "Pass -Key (PascalCase, e.g. Harbor) to select the registry credential pack slot."
     }
 
     if (-not (Test-ContainerRegistryCatalogKey -Key $Key)) {
-        throw "containerRegistryKey '$Key' must be PascalCase (e.g. Harbor, InCluster)."
+        throw "Registry key '$Key' must be PascalCase (e.g. Harbor, InCluster)."
     }
 
-    $merged = Get-MergedRepoUtilsSecretsPack -Settings $SharedSettings
-    $catalogProperty = $null
-    foreach ($property in $merged.PSObject.Properties) {
-        if ($property.MemberType -notin @('NoteProperty', 'Property')) {
-            continue
-        }
-
-        if ([string]::Equals([string]$property.Name, $Slot, [System.StringComparison]::Ordinal)) {
-            $catalogProperty = $property
-            break
-        }
-    }
-
-    if ($null -eq $catalogProperty -or $null -eq $catalogProperty.Value) {
-        throw "RepoUtilsSecrets slot '$Slot' is missing after merging org-pack and slug-pack."
-    }
-
-    $catalog = Get-ContainerRegistryCatalogObject -Catalog $catalogProperty.Value -SourceName $Slot
-
-    $match = $null
-    foreach ($property in $catalog.PSObject.Properties) {
-        if ($property.MemberType -notin @('NoteProperty', 'Property')) {
-            continue
-        }
-
-        if ([string]::Equals([string]$property.Name, $Key, [System.StringComparison]::Ordinal)) {
-            $match = $property
-            break
-        }
-    }
-
-    if ($null -eq $match) {
-        throw "Catalog key '$Key' was not found in '$Slot' (ordinal PascalCase match)."
-    }
-
-    $payload = [string]$match.Value
-    if ([string]::IsNullOrWhiteSpace($payload)) {
-        throw "Catalog key '$Key' in '$Slot' is empty."
-    }
-
-    return ConvertFrom-RegistryCredentialPayload -Payload $payload -ContextName "$Slot.$Key"
+    $payload = Get-RepoUtilsSecretSlot -Name $Key -Settings $SharedSettings
+    return ConvertFrom-RegistryCredentialPayload -Payload $payload -ContextName $Key
 }
 
 function Resolve-EngineDirectoryFromSharedSettings {
@@ -1214,4 +1431,4 @@ function Invoke-ConfiguredPlugin {
     }
 }
 
-Export-ModuleMember -Function Import-PluginDependency, Get-ConfiguredPlugins, Get-PluginStageLabel, Get-PluginBranches, Get-PluginMetadataObject, Test-PluginCompatible, Test-PluginMutatesRemote, Get-RepoUtilsEnvironmentVariable, Get-RepoUtilsSecretsEnvNames, ConvertFrom-RepoUtilsSecretsPackJson, Merge-RepoUtilsSecretsPackObjects, Get-MergedRepoUtilsSecretsPack, Get-RepoUtilsSecretSlot, Copy-RepoUtilsSecretsEnvNamesToContext, Resolve-PluginSecretName, Test-ContainerRegistryCatalogKey, Assert-RetiredContainerRegistrySettingsAbsent, Get-ContainerRegistryCatalogObject, Get-RegistryCredentialsFromRuntime, Test-PluginSkipsRemoteMutation, Test-IsPublishPlugin, Get-PluginSettingValue, Get-PluginPathListSetting, Get-PluginPathSetting, Get-ArchiveNamePattern, Resolve-PluginModulePath, Test-PluginRunnable, New-PluginInvocationSettings, Invoke-ConfiguredPlugin
+Export-ModuleMember -Function Import-PluginDependency, Get-ConfiguredPlugins, Get-PluginStageLabel, Get-PluginBranches, Get-PluginMetadataObject, Test-PluginCompatible, Test-PluginMutatesRemote, Get-RepoUtilsEnvironmentVariable, Get-SettingsMemberValue, Get-SettingsMemberNames, Test-SettingsObjectValue, Get-RepoUtilsSecretProvidersConfig, Get-RepoUtilsSecretProviderEntry, Get-RepoUtilsSecretsEnvNames, ConvertFrom-RepoUtilsSecretsPackJson, Merge-RepoUtilsSecretsPackObjects, Get-MergedRepoUtilsSecretsPack, Get-RepoUtilsSecretSlot, Copy-RepoUtilsSecretsEnvNamesToContext, Resolve-PluginSecretName, Resolve-PluginCatalogKey, Resolve-PluginSecretProvider, Resolve-SettingsCatalogEntry, Test-ContainerRegistryCatalogKey, Assert-RetiredContainerRegistrySettingsAbsent, Get-RegistryCredentialsFromRuntime, Test-PluginSkipsRemoteMutation, Test-IsPublishPlugin, Get-PluginSettingValue, Get-PluginPathListSetting, Get-PluginPathSetting, Get-ArchiveNamePattern, Resolve-PluginModulePath, Test-PluginRunnable, New-PluginInvocationSettings, Invoke-ConfiguredPlugin

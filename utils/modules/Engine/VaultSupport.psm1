@@ -1,108 +1,127 @@
 #requires -Version 7.0
 #requires -PSEdition Core
 
-function Test-RepoUtilsUseVaultEnabled {
+function Get-RepoUtilsVaultProviderSettings {
+    <#
+    .SYNOPSIS
+        Returns validated secretProviders.providers.Vault { url, apiKeyEnv }.
+    #>
     param(
         [Parameter(Mandatory = $true)]
         $Settings
     )
 
-    if ($null -eq $Settings -or -not ($Settings.PSObject.Properties.Name -contains 'useVault')) {
-        return $false
+    $entry = Get-RepoUtilsSecretProviderEntry -Key 'Vault' -Settings $Settings
+    foreach ($name in (Get-SettingsMemberNames -Object $entry)) {
+        if ($name -cnotin @('url', 'apiKeyEnv')) {
+            throw "secretProviders.providers.Vault.$name is not supported (allowed: url, apiKeyEnv)."
+        }
     }
 
-    $value = $Settings.useVault
-    if ($value -is [bool]) {
-        return $value
+    $url = [string](Get-SettingsMemberValue -Object $entry -Name 'url')
+    $url = if ($null -eq $url) { '' } else { $url.Trim().TrimEnd('/') }
+    if ([string]::IsNullOrWhiteSpace($url)) {
+        throw "secretProviders.providers.Vault.url is required (Vault base address, e.g. http://172.16.0.14)."
     }
 
-    return [string]$value -eq 'true'
-}
-
-function ConvertFrom-VaultConnectionSecret {
-    param(
-        [Parameter(Mandatory = $true)]
-        [string]$Raw
-    )
-
-    $trimmed = $Raw.Trim()
-    $separator = $trimmed.IndexOf('|')
-    if ($separator -lt 1 -or $separator -ge ($trimmed.Length - 1)) {
-        throw "Vault connection must be 'baseAddress|apiKey' (pipe separator). Example: http://172.16.0.14|your-key"
+    $apiKeyEnv = [string](Get-SettingsMemberValue -Object $entry -Name 'apiKeyEnv')
+    $apiKeyEnv = if ($null -eq $apiKeyEnv) { '' } else { $apiKeyEnv.Trim() }
+    if ([string]::IsNullOrWhiteSpace($apiKeyEnv)) {
+        throw "secretProviders.providers.Vault.apiKeyEnv is required (name of the environment variable that holds the Vault API key)."
     }
 
-    $baseAddress = $trimmed.Substring(0, $separator).Trim().TrimEnd('/')
-    $apiKey = $trimmed.Substring($separator + 1).Trim()
-    if ([string]::IsNullOrWhiteSpace($baseAddress) -or [string]::IsNullOrWhiteSpace($apiKey)) {
-        throw "Vault connection is missing base address or API key."
+    if ($apiKeyEnv -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') {
+        throw "secretProviders.providers.Vault.apiKeyEnv must be an environment variable name (got '$apiKeyEnv'). Put the Vault address in secretProviders.providers.Vault.url."
     }
 
     return [pscustomobject]@{
-        BaseAddress = $baseAddress
+        Url       = $url
+        ApiKeyEnv = $apiKeyEnv
+    }
+}
+
+function Get-RepoUtilsVaultConnection {
+    <#
+    .SYNOPSIS
+        Builds the Vault connection: url from providers.Vault.url, API key ONLY from env[apiKeyEnv].
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        $Settings
+    )
+
+    $provider = Get-RepoUtilsVaultProviderSettings -Settings $Settings
+    $apiKey = Get-RepoUtilsEnvironmentVariable -Name $provider.ApiKeyEnv
+    if ([string]::IsNullOrWhiteSpace($apiKey)) {
+        throw "Vault secretProvider is selected but environment variable '$($provider.ApiKeyEnv)' (secretProviders.providers.Vault.apiKeyEnv) is not set. It must contain the Vault API key only."
+    }
+
+    $apiKey = $apiKey.Trim()
+    if ($apiKey.Contains('|')) {
+        throw "Environment variable '$($provider.ApiKeyEnv)' must contain the Vault API key only. The 'baseAddress|apiKey' pipe format is no longer supported; set the address in secretProviders.providers.Vault.url."
+    }
+
+    return [pscustomobject]@{
+        BaseAddress = $provider.Url
         ApiKey      = $apiKey
     }
 }
 
 function Get-RepoUtilsVaultScope {
+    <#
+    .SYNOPSIS
+        Vault organization/application scope from secretProviders.secretScope.
+
+    .DESCRIPTION
+        MAKSIT_VAULT_ORGANIZATION / MAKSIT_VAULT_APPLICATION (Process env) override
+        secretScope.organization / secretScope.application. sharedApplication always comes from settings.
+    #>
     param(
         [Parameter(Mandatory = $true)]
         $Settings
     )
 
+    $config = Get-RepoUtilsSecretProvidersConfig -Settings $Settings
+    $scope = Get-SettingsMemberValue -Object $config -Name 'secretScope'
+    if (-not (Test-SettingsObjectValue -Value $scope)) {
+        throw "secretProviders.secretScope is required for the Vault provider ({ organization, sharedApplication, application })."
+    }
+
+    foreach ($name in (Get-SettingsMemberNames -Object $scope)) {
+        if ($name -cnotin @('organization', 'sharedApplication', 'application')) {
+            throw "secretProviders.secretScope.$name is not supported (allowed: organization, sharedApplication, application)."
+        }
+    }
+
     $organization = [Environment]::GetEnvironmentVariable('MAKSIT_VAULT_ORGANIZATION')
-    if ([string]::IsNullOrWhiteSpace($organization) -and ($Settings.PSObject.Properties.Name -contains 'vaultOrganization')) {
-        $organization = [string]$Settings.vaultOrganization
+    if ([string]::IsNullOrWhiteSpace($organization)) {
+        $organization = [string](Get-SettingsMemberValue -Object $scope -Name 'organization')
     }
 
     $application = [Environment]::GetEnvironmentVariable('MAKSIT_VAULT_APPLICATION')
-    if ([string]::IsNullOrWhiteSpace($application) -and ($Settings.PSObject.Properties.Name -contains 'vaultApplication')) {
-        $application = [string]$Settings.vaultApplication
+    if ([string]::IsNullOrWhiteSpace($application)) {
+        $application = [string](Get-SettingsMemberValue -Object $scope -Name 'application')
     }
+
+    $sharedApplication = [string](Get-SettingsMemberValue -Object $scope -Name 'sharedApplication')
 
     $organization = if ($null -eq $organization) { '' } else { $organization.Trim() }
     $application = if ($null -eq $application) { '' } else { $application.Trim() }
+    $sharedApplication = if ($null -eq $sharedApplication) { '' } else { $sharedApplication.Trim() }
 
     if ([string]::IsNullOrWhiteSpace($organization) -or [string]::IsNullOrWhiteSpace($application)) {
-        throw "useVault is true but vault organization/application are not set. Set vaultOrganization/vaultApplication in scriptSettings.json or MAKSIT_VAULT_ORGANIZATION / MAKSIT_VAULT_APPLICATION."
+        throw "Vault organization/application are not set. Set secretProviders.secretScope.organization/application in scriptSettings.json or MAKSIT_VAULT_ORGANIZATION / MAKSIT_VAULT_APPLICATION."
+    }
+
+    if ([string]::IsNullOrWhiteSpace($sharedApplication)) {
+        throw "secretProviders.secretScope.sharedApplication is required for the Vault provider (Vault application for the org-pack, e.g. Shared)."
     }
 
     return [pscustomobject]@{
-        Organization = $organization
-        Application  = $application
+        Organization      = $organization
+        Application       = $application
+        SharedApplication = $sharedApplication
     }
-}
-
-function Get-RepoUtilsVaultConnectionSecretName {
-    param(
-        [Parameter(Mandatory = $true)]
-        $Settings
-    )
-
-    if (($Settings.PSObject.Properties.Name -contains 'vaultConnectionSecret') -and
-        -not [string]::IsNullOrWhiteSpace([string]$Settings.vaultConnectionSecret)) {
-        return ([string]$Settings.vaultConnectionSecret).Trim()
-    }
-
-    return 'MAKSIT_VAULT'
-}
-
-function Get-RepoUtilsVaultOrgPackApplicationName {
-    param(
-        [Parameter(Mandatory = $true)]
-        $Settings
-    )
-
-    $application = $null
-    if ($Settings.PSObject.Properties.Name -contains 'vaultRepoUtilsApplication') {
-        $application = [string]$Settings.vaultRepoUtilsApplication
-    }
-
-    $application = if ($null -eq $application) { '' } else { $application.Trim() }
-    if ([string]::IsNullOrWhiteSpace($application)) {
-        throw "useVault is true but vaultRepoUtilsApplication is not set in scriptSettings.json (Vault application for the org-pack, e.g. Shared)."
-    }
-
-    return $application
 }
 
 function Get-VaultNameFilterExpression {
@@ -278,42 +297,101 @@ function Resolve-RepoUtilsVaultSecretValue {
     return $value
 }
 
+function Get-RepoUtilsEnabledSecretProviderKeys {
+    <#
+    .SYNOPSIS
+        Distinct secretProvider keys (Vault / EnvVars) declared on enabled plugins.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [object[]]$Plugins,
+
+        [Parameter(Mandatory = $true)]
+        $Settings
+    )
+
+    $keys = [System.Collections.Generic.List[string]]::new()
+    foreach ($plugin in @($Plugins)) {
+        if ($null -eq $plugin -or -not [bool](Get-SettingsMemberValue -Object $plugin -Name 'enabled')) {
+            continue
+        }
+
+        $display = [string](Get-SettingsMemberValue -Object $plugin -Name 'name')
+        $key = Resolve-PluginSecretProvider -PluginSettings $plugin -SharedSettings $Settings -PluginDisplayName $display
+        if (-not [string]::IsNullOrWhiteSpace($key) -and -not $keys.Contains($key)) {
+            [void]$keys.Add($key)
+        }
+    }
+
+    return @($keys)
+}
+
 function Initialize-RepoUtilsVaultSecrets {
+    <#
+    .SYNOPSIS
+        Ensures the RepoUtilsSecrets packs are available in Process env before plugins run.
+
+    .DESCRIPTION
+        1. Rejects legacy root keys early.
+        2. If both EnvVars pack variables are already set on Process: validate JSON and return (CICD).
+        3. If any enabled plugin selects secretProvider Vault: fetch packs from Vault using
+           providers.Vault.url and env[apiKeyEnv] (API key only); scope from secretScope
+           (MAKSIT_VAULT_ORGANIZATION / MAKSIT_VAULT_APPLICATION override).
+        4. Otherwise use the EnvVars provider: both packs must exist on Process/User/Machine.
+    #>
     param(
         [Parameter(Mandatory = $true)]
         $Settings,
 
         [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
         $Plugins
     )
 
-    if (-not (Test-RepoUtilsUseVaultEnabled -Settings $Settings)) {
-        return
+    if (Get-Command Assert-RepoUtilsLegacyRootSettingsAbsent -ErrorAction SilentlyContinue) {
+        Assert-RepoUtilsLegacyRootSettingsAbsent -Settings $Settings
+    }
+
+    foreach ($plugin in @($Plugins)) {
+        if ($null -ne $plugin -and [bool](Get-SettingsMemberValue -Object $plugin -Name 'enabled')) {
+            Assert-RetiredContainerRegistrySettingsAbsent -Object $plugin -Context "Plugin '$(Get-SettingsMemberValue -Object $plugin -Name 'name')'"
+        }
     }
 
     $names = Get-RepoUtilsSecretsEnvNames -Settings $Settings
-    $sharedRaw = Get-RepoUtilsEnvironmentVariable -Name $names.SharedEnv
-    $packRaw = Get-RepoUtilsEnvironmentVariable -Name $names.PackEnv
+    $sharedRaw = [Environment]::GetEnvironmentVariable($names.SharedEnv, 'Process')
+    $packRaw = [Environment]::GetEnvironmentVariable($names.PackEnv, 'Process')
     $sharedPresent = -not [string]::IsNullOrWhiteSpace($sharedRaw)
     $packPresent = -not [string]::IsNullOrWhiteSpace($packRaw)
     if ($sharedPresent -and $packPresent) {
         [void](ConvertFrom-RepoUtilsSecretsPackJson -Raw $sharedRaw -SourceName $names.SharedEnv)
         [void](ConvertFrom-RepoUtilsSecretsPackJson -Raw $packRaw -SourceName $names.PackEnv)
-        Write-Log -Level 'INFO' -Message "Vault mode: pack env vars '$($names.SharedEnv)' and '$($names.PackEnv)' already set; skipping Vault fetch."
+        Write-Log -Level 'INFO' -Message "Secret packs: env vars '$($names.SharedEnv)' and '$($names.PackEnv)' already set on Process; skipping provider fetch."
         return
     }
 
-    $connectionName = Get-RepoUtilsVaultConnectionSecretName -Settings $Settings
-    $raw = [Environment]::GetEnvironmentVariable($connectionName)
-    if ([string]::IsNullOrWhiteSpace($raw)) {
-        throw "useVault is true but environment variable '$connectionName' is not set (expected baseAddress|apiKey)."
+    $providerKeys = @(Get-RepoUtilsEnabledSecretProviderKeys -Plugins @($Plugins) -Settings $Settings)
+    if ($providerKeys -notcontains 'Vault') {
+        $sharedAny = Get-RepoUtilsEnvironmentVariable -Name $names.SharedEnv
+        $packAny = Get-RepoUtilsEnvironmentVariable -Name $names.PackEnv
+        $missing = @()
+        if ([string]::IsNullOrWhiteSpace($sharedAny)) { $missing += $names.SharedEnv }
+        if ([string]::IsNullOrWhiteSpace($packAny)) { $missing += $names.PackEnv }
+        if ($missing.Count -gt 0) {
+            throw "EnvVars secretProvider requires RepoUtilsSecrets packs in the environment (Process, User, or Machine). Missing: $($missing -join ', '). Set them to JSON objects (use {} for an empty pack) or select secretProvider 'Vault' on the plugins."
+        }
+
+        [void](ConvertFrom-RepoUtilsSecretsPackJson -Raw $sharedAny -SourceName $names.SharedEnv)
+        [void](ConvertFrom-RepoUtilsSecretsPackJson -Raw $packAny -SourceName $names.PackEnv)
+        Write-Log -Level 'INFO' -Message "Secret packs: EnvVars provider ('$($names.SharedEnv)' + '$($names.PackEnv)')."
+        return
     }
 
-    $connection = ConvertFrom-VaultConnectionSecret -Raw $raw
+    $connection = Get-RepoUtilsVaultConnection -Settings $Settings
     $scope = Get-RepoUtilsVaultScope -Settings $Settings
-    $orgPackApplication = Get-RepoUtilsVaultOrgPackApplicationName -Settings $Settings
 
-    Write-Log -Level 'INFO' -Message "Vault mode: loading RepoUtilsSecrets packs for $($scope.Organization)/$orgPackApplication and $($scope.Organization)/$($scope.Application)"
+    Write-Log -Level 'INFO' -Message "Vault provider: loading RepoUtilsSecrets packs for $($scope.Organization)/$($scope.SharedApplication) and $($scope.Organization)/$($scope.Application)"
 
     $mode = 'Rest'
     try {
@@ -335,13 +413,13 @@ function Initialize-RepoUtilsVaultSecrets {
     if (-not $sharedPresent) {
         $sharedValue = Resolve-RepoUtilsVaultSecretValue `
             -OrganizationName $scope.Organization `
-            -ApplicationName $orgPackApplication `
+            -ApplicationName $scope.SharedApplication `
             -SecretName $names.SharedEnv `
             -Connection $connection `
             -Mode $mode
         if ([string]::IsNullOrWhiteSpace($sharedValue)) {
             $sharedValue = '{}'
-            Write-Log -Level 'INFO' -Message "Vault secret '$($names.SharedEnv)' was not found for $($scope.Organization)/$orgPackApplication; using empty org-pack."
+            Write-Log -Level 'INFO' -Message "Vault secret '$($names.SharedEnv)' was not found for $($scope.Organization)/$($scope.SharedApplication); using empty org-pack."
         }
 
         [Environment]::SetEnvironmentVariable($names.SharedEnv, $sharedValue, 'Process')
@@ -364,10 +442,9 @@ function Initialize-RepoUtilsVaultSecrets {
 }
 
 Export-ModuleMember -Function @(
-    'Test-RepoUtilsUseVaultEnabled',
-    'ConvertFrom-VaultConnectionSecret',
+    'Get-RepoUtilsVaultProviderSettings',
+    'Get-RepoUtilsVaultConnection',
     'Get-RepoUtilsVaultScope',
-    'Get-RepoUtilsVaultConnectionSecretName',
-    'Get-RepoUtilsVaultOrgPackApplicationName',
+    'Get-RepoUtilsEnabledSecretProviderKeys',
     'Initialize-RepoUtilsVaultSecrets'
 )

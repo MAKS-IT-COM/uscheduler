@@ -2,6 +2,23 @@
   "$schema": "https://json-schema.org/draft-07/schema",
   "title": "MaksIT.UScheduler Release Script Settings",
   "description": "Community desktop pipeline. GitHub assets are siblings: portable zip (win-x64 UI, which also runs as the service, Scripts, portable marker), Windows setup exe (Avalonia UI; Standard or Portable layout), Flatpak (Avalonia UI). The zip never contains the installer or Flatpak. MsixPack writes a Store .msix that stays in releases/ and is not a GitHub asset.",
+  "secretProviders": {
+    "secretScope": {
+      "organization": "MAKS-IT-COM",
+      "sharedApplication": "Shared",
+      "application": "maksit-uscheduler"
+    },
+    "providers": {
+      "Vault": {
+        "url": "http://172.16.0.14",
+        "apiKeyEnv": "MAKSIT_VAULT"
+      },
+      "EnvVars": {
+        "sharedEnv": "RepoUtilsSecretsShared",
+        "overlayEnv": "RepoUtilsSecrets"
+      }
+    }
+  },
   "plugins": [
     {
       "name": "DotNetReleaseVersion",
@@ -158,6 +175,7 @@
       "releaseNotesFile": "..\\..\\..\\CHANGELOG.md",
       "releaseTitlePattern": "Release {version}",
       "requireReleaseAssets": true,
+      "secretProvider": "EnvVars",
       "githubSecret": "GitClone"
     },
     {
@@ -174,12 +192,7 @@
         "*.msix"
       ]
     }
-  ],
-  "repoUtilsSecretsShared": "RepoUtilsSecretsShared",
-  "repoUtilsSecrets": "RepoUtilsSecrets",
-  "vaultRepoUtilsApplication": "Shared"
+  ]
 }
-
-
 
 
