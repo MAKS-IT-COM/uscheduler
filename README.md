@@ -1,8 +1,8 @@
 # MaksIT Unified Scheduler Service
 
-![Line Coverage](https://img.shields.io/badge/Line%20Coverage-24.7%25-yellow)
-![Branch Coverage](https://img.shields.io/badge/Branch%20Coverage-21.9%25-yellow)
-![Method Coverage](https://img.shields.io/badge/Method%20Coverage-30.3%25-yellow)
+![Line Coverage](https://img.shields.io/badge/Line%20Coverage-25%25-yellow)
+![Branch Coverage](https://img.shields.io/badge/Branch%20Coverage-22.1%25-yellow)
+![Method Coverage](https://img.shields.io/badge/Method%20Coverage-30.6%25-yellow)
 ![.NET](https://img.shields.io/badge/.NET-10-512BD4)
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue)](LICENSE.md)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0078D6)

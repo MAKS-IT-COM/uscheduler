@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.3] - 2026-12-08
+
+### Changed
+
+- Sync RepoUtils 2.0 catalog schema (secretProviders, registry catalogs, BGP subnet+hostOctet).
+
+
 ## [1.6.2] - 2026-12-08
 
 ### Changed
@@ -242,6 +249,7 @@ Template for new releases:
 ### Security
 - Security improvements
 -->
+
 
 
 
