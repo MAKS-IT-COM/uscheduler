@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.4] - 2026-12-09
+
+### Changed
+
+- Single version carrier layout; strip secondary Version stamps and keep Chart/.env placeholders.
+
+
 ## [1.6.3] - 2026-12-08
 
 ### Changed
@@ -249,6 +256,7 @@ Template for new releases:
 ### Security
 - Security improvements
 -->
+
 
 
 
