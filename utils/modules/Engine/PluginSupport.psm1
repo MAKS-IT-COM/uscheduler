@@ -572,10 +572,11 @@ function ConvertFrom-OrdinalPropertyMap {
     return [pscustomobject]$properties
 }
 
-function Assert-RepoUtilsSecretsPackScalarMap {
+function Expand-RetiredContainerRegistryPackSlot {
     <#
     .SYNOPSIS
-        Pack slots are top-level scalars (token, Base64 credentials). Nested objects are rejected.
+        Migration shim: promote ContainerRegistry.{Harbor|InCluster|...} string slots to top-level,
+        then drop the nested map. Existing top-level keys win.
     #>
     param(
         [Parameter(Mandatory = $true)]
@@ -584,6 +585,51 @@ function Assert-RepoUtilsSecretsPackScalarMap {
         [Parameter(Mandatory = $true)]
         [string]$SourceName
     )
+
+    if (-not $Map.ContainsKey('ContainerRegistry')) {
+        return
+    }
+
+    $nested = $Map['ContainerRegistry']
+    if ($null -eq $nested) {
+        [void]$Map.Remove('ContainerRegistry')
+        return
+    }
+
+    $nestedMap = ConvertTo-OrdinalPropertyMap -Object $nested
+    foreach ($key in @($nestedMap.Keys)) {
+        if (-not (Test-ContainerRegistryCatalogKey -Key $key)) {
+            throw "RepoUtilsSecrets 'ContainerRegistry.$key' in $SourceName must be PascalCase."
+        }
+
+        $value = $nestedMap[$key]
+        if (-not (($null -eq $value) -or ($value -is [string]) -or ($value -is [ValueType]))) {
+            throw "RepoUtilsSecrets 'ContainerRegistry.$key' in $SourceName must be a Base64(user:pass) string."
+        }
+
+        if (-not $Map.ContainsKey($key)) {
+            $Map[$key] = $value
+        }
+    }
+
+    [void]$Map.Remove('ContainerRegistry')
+}
+
+function Assert-RepoUtilsSecretsPackScalarMap {
+    <#
+    .SYNOPSIS
+        Pack slots are top-level scalars (token, Base64 credentials). Nested objects are rejected
+        after expanding the retired ContainerRegistry map.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Collections.Generic.Dictionary[string, object]]$Map,
+
+        [Parameter(Mandatory = $true)]
+        [string]$SourceName
+    )
+
+    Expand-RetiredContainerRegistryPackSlot -Map $Map -SourceName $SourceName
 
     foreach ($key in @($Map.Keys)) {
         if (-not (Test-ContainerRegistryCatalogKey -Key $key)) {
@@ -596,10 +642,6 @@ function Assert-RepoUtilsSecretsPackScalarMap {
             continue
         }
 
-        if ([string]::Equals($key, 'ContainerRegistry', [System.StringComparison]::Ordinal)) {
-            throw "RepoUtilsSecrets pack key 'ContainerRegistry' in $SourceName must not be a nested object. Registry credentials are top-level pack slots named after the catalog key (Harbor, InCluster), each Base64(username:password)."
-        }
-
         throw "RepoUtilsSecrets pack key '$key' in $SourceName must be a scalar string (nested objects are not supported; use top-level slots)."
     }
 }
@@ -608,7 +650,7 @@ function Merge-RepoUtilsSecretsPackObjects {
     <#
     .SYNOPSIS
         Appsettings-style merge: org-pack first, slug overlay replaces by top-level slot name.
-        Nested objects are rejected (catalog keys Harbor, InCluster, NuGet, Npm are top-level slots).
+        Nested ContainerRegistry maps are flattened; other nested objects are rejected.
     #>
     param(
         $Base,

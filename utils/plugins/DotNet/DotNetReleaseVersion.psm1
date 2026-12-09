@@ -6,12 +6,16 @@
     Loads release version from an SDK-style .csproj into shared context.
 
 .DESCRIPTION
-    Dedicated version-loading plugin. Reads <Version> from the first configured
-    projectFiles .csproj, or from the nearest Directory.Build.props when the
-    csproj omits it. Accepts SemVer prerelease (0.1.0-alpha.1 / beta / rc). Writes
-    version plus the resolved projectFiles (csproj paths for later pack/publish)
-    to the shared runtime context. Declares providesVersion = $true so the engine
-    can discover it as the single release version source.
+    Dedicated version-loading plugin. Configure exactly one version-carrier path in
+    projectFiles (the .csproj that owns <Version>, or inherits it from the nearest
+    Directory.Build.props). Extra projectFiles entries are ignored for version and
+    for the shared dotnet.projectFiles fact - put pack/publish targets on DotNetPack /
+    DotNetPublish instead. Accepts SemVer prerelease (0.1.0-alpha.1 / beta / rc).
+    Declares providesVersion = $true so the engine can discover it as the single
+    release version source.
+
+    Suite nested WebUI package.json is not a version source; stamp VITE_APP_VERSION
+    in .env / .env.prod via ImagePush versionEnvFiles from shared.version instead.
 #>
 
 if (-not (Get-Command Import-PluginDependency -ErrorAction SilentlyContinue)) {
@@ -130,19 +134,24 @@ function Invoke-Plugin {
     $shared = $Settings.context
     $projectFiles = @(Resolve-RelativePaths -Value $Settings.projectFiles -BasePath $shared.scriptDir)
     if ($projectFiles.Count -eq 0) {
-        throw "DotNetReleaseVersion plugin requires 'projectFiles' (first .csproj with <Version>) in scriptSettings.json."
+        throw "DotNetReleaseVersion plugin requires 'projectFiles' (single .csproj version carrier) in scriptSettings.json."
+    }
+    if ($projectFiles.Count -gt 1) {
+        Write-Log -Level "WARN" -Message "DotNetReleaseVersion.projectFiles has $($projectFiles.Count) entries; only the first is the version carrier. Move pack/publish targets to DotNetPack / DotNetPublish.projectFiles."
     }
 
-    Write-Log -Level "INFO" -Message "Reading version from SDK-style project file (projectFiles)..."
-    $version = Get-CsprojVersionInternal -ProjectPath $projectFiles[0]
+    $versionCarrier = $projectFiles[0]
+    Write-Log -Level "INFO" -Message "Reading version from SDK-style project file (version carrier)..."
+    $version = Get-CsprojVersionInternal -ProjectPath $versionCarrier
     Import-PluginDependency -ModuleName "ChangelogSupport" -RequiredCommand "Test-ReleaseSemver"
     if (-not (Test-ReleaseSemver -Version $version)) {
         throw "DotNetReleaseVersion: version '$version' is not a valid semver (X.Y.Z or X.Y.Z-prerelease)."
     }
 
     Set-EngineState -Context $shared -Name 'version' -Value $version
-    Set-EngineFact -Context $shared -Namespace 'dotnet' -Name 'projectFiles' -Value $projectFiles -Overwrite Replace -LegacyProperty 'projectFiles'
-    Write-Log -Level "OK" -Message "  Release version loaded by DotNetReleaseVersion plugin: $version"
+    # Version plugin exposes only the carrier; pack/publish plugins must list their own projectFiles.
+    Set-EngineFact -Context $shared -Namespace 'dotnet' -Name 'projectFiles' -Value @($versionCarrier) -Overwrite Replace -LegacyProperty 'projectFiles'
+    Write-Log -Level "OK" -Message "  Release version loaded by DotNetReleaseVersion plugin: $version (carrier: $versionCarrier)"
 }
 
 Export-ModuleMember -Function Invoke-Plugin, Get-PluginMetadata
