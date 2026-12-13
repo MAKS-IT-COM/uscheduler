@@ -12,10 +12,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="MaksIT.Core" Version="1.6.15" />
-    <PackageReference Include="MaksIT.Results" Version="2.1.1" />
+    <PackageReference Include="MaksIT.Core" Version="1.6.19" />
+    <PackageReference Include="MaksIT.Results" Version="2.1.5" />
     <PackageReference Include="System.Management.Automation" Version="7.6.8" />
   </ItemGroup>
 
 </Project>
+
 

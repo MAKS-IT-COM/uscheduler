@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.6] - 2026-12-13
+
+### Changed
+
+- Bump shared MaksIT library dependencies.
+
+
 ## [1.6.5] - 2026-12-09
 
 ### Changed
@@ -263,6 +270,7 @@ Template for new releases:
 ### Security
 - Security improvements
 -->
+
 
 
 
